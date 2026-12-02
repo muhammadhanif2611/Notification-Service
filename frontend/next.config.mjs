@@ -12,10 +12,21 @@ const isDev = process.env.NODE_ENV !== "production";
 const nextConfig = {
   output: "standalone",
   serverExternalPackages: ["nodemailer"],
-  // Dev (Turbopack): root harus mencakup node_modules hasil hoisting di root monorepo.
-  // Build/Docker tetap memakai folder frontend agar struktur output standalone tidak berubah.
   turbopack: {
     root: isDev ? monorepoRoot : frontendRoot,
+  },
+  async headers() {
+    return [
+      {
+        source: "/(.*)",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+        ],
+      },
+    ];
   },
 };
 

@@ -12,8 +12,8 @@ function getUserRole(req) {
 export async function getProjects(req, res, next) {
   try {
     const user = req.user || {
-      userId: req.headers['x-user-id'],
-      role: req.headers['x-user-role']
+      userId: getUserId(req),
+      role: getUserRole(req)
     };
     const data = await clientService.listProjects(user);
     return res.json({ success: true, data });
@@ -22,7 +22,7 @@ export async function getProjects(req, res, next) {
 
 export async function getProjectById(req, res, next) {
   try {
-    const data = await clientService.getProjectById(req.params.id);
+    const data = await clientService.getProjectById(req.params.id, getUserId(req), getUserRole(req));
     return res.json({ success: true, data });
   } catch (err) { next(err); }
 }
@@ -54,21 +54,21 @@ export async function approveProject(req, res, next) {
 
 export async function updateProject(req, res, next) {
   try {
-    const data = await clientService.updateProject(req.params.id, req.body, getUserId(req));
+    const data = await clientService.updateProject(req.params.id, req.body, getUserId(req), getUserRole(req));
     return res.json({ success: true, message: 'Project updated successfully', data });
   } catch (err) { next(err); }
 }
 
 export async function deleteProject(req, res, next) {
   try {
-    const data = await clientService.deleteProject(req.params.id, getUserId(req));
+    const data = await clientService.deleteProject(req.params.id, getUserId(req), getUserRole(req));
     return res.json({ success: true, message: 'Project deleted successfully', data });
   } catch (err) { next(err); }
 }
 
 export async function checkWebhookHealth(req, res, next) {
   try {
-    const data = await clientService.checkWebhookHealth(req.params.projectId);
+    const data = await clientService.checkWebhookHealth(req.params.projectId, getUserId(req), getUserRole(req));
     return res.json({ success: true, data });
   } catch (err) { next(err); }
 }
@@ -82,35 +82,35 @@ export async function listApiKeys(req, res, next) {
 
 export async function generateApiKey(req, res, next) {
   try {
-    const data = await clientService.generateApiKey(req.body, getUserId(req));
+    const data = await clientService.generateApiKey(req.body, getUserId(req), getUserRole(req));
     return res.status(201).json({ success: true, message: 'API Key generated. Save the raw key — it will not be shown again.', data });
   } catch (err) { next(err); }
 }
 
 export async function regenerateApiKey(req, res, next) {
   try {
-    const data = await clientService.regenerateApiKey(req.params.id, getUserId(req));
+    const data = await clientService.regenerateApiKey(req.params.id, getUserId(req), getUserRole(req));
     return res.json({ success: true, message: 'API Key regenerated. Save the raw key — it will not be shown again.', data });
   } catch (err) { next(err); }
 }
 
 export async function deactivateApiKey(req, res, next) {
   try {
-    const data = await clientService.deactivateApiKey(req.params.id, getUserId(req));
+    const data = await clientService.deactivateApiKey(req.params.id, getUserId(req), getUserRole(req));
     return res.json({ success: true, message: 'API Key deactivated successfully', data });
   } catch (err) { next(err); }
 }
 
 export async function updateApiKey(req, res, next) {
   try {
-    const data = await clientService.updateApiKey(req.params.id, req.body, getUserId(req));
+    const data = await clientService.updateApiKey(req.params.id, req.body, getUserId(req), getUserRole(req));
     return res.json({ success: true, message: 'API Key updated successfully', data });
   } catch (err) { next(err); }
 }
 
 export async function deleteApiKey(req, res, next) {
   try {
-    const data = await clientService.deleteApiKey(req.params.id, getUserId(req));
+    const data = await clientService.deleteApiKey(req.params.id, getUserId(req), getUserRole(req));
     return res.json({ success: true, message: 'API Key deleted successfully', data });
   } catch (err) { next(err); }
 }

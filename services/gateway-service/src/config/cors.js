@@ -35,9 +35,15 @@ export function createCorsOptions({ corsOrigins, environment }) {
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: [
-      'Content-Type', 'Authorization', 'x-api-key', 'x-user-id', 'x-user-role',
-      'x-project-id', 'x-environment', 'x-webhook-signature', 'webhook-id',
-      'webhook-timestamp', 'webhook-signature', 'Accept'
+      'Content-Type',
+      'Authorization',
+      'x-api-key',
+      'Idempotency-Key',
+      'x-webhook-signature',
+      'webhook-id',
+      'webhook-timestamp',
+      'webhook-signature',
+      'Accept',
     ],
     exposedHeaders: ['Content-Range', 'X-Content-Range', 'ETag'],
     maxAge: 86400,

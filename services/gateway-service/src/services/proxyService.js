@@ -1,9 +1,9 @@
-import { createLogger } from '@notification-gateway/shared';
+import { createLogger, getInternalAuthHeaders, extractClientIp } from '@notification-gateway/shared';
 
 const logger = createLogger('gateway-service:proxy');
 const PROXY_TIMEOUT_MS = 20000;
 
-// Meneruskan request HTTP dari Gateway ke microservice tujuan beserta konteks user, project, dan API key.
+// Meneruskan request HTTP dari Gateway ke microservice tujuan beserta internal secret, konteks user, project, API key, dan cookies.
 export async function forwardProxyRequest(targetUrl, req, res) {
   try {
     let url = targetUrl;
@@ -12,14 +12,22 @@ export async function forwardProxyRequest(targetUrl, req, res) {
       if (queryString) url += `?${queryString}`;
     }
 
+    const clientIp = extractClientIp(req);
     const headers = {
       'Content-Type': 'application/json',
+      ...getInternalAuthHeaders(),
+      ...(clientIp ? { 'x-forwarded-for': clientIp } : {}),
+      ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}),
       ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
       ...(req.headers['x-api-key'] ? { 'x-api-key': req.headers['x-api-key'] } : {}),
+      ...(req.headers['idempotency-key'] ? { 'idempotency-key': req.headers['idempotency-key'] } : {}),
       ...(req.user ? { 'x-user-id': req.user.userId, 'x-user-role': req.user.role } : {}),
+      ...(req.user?.jti ? { 'x-token-jti': String(req.user.jti) } : {}),
+      ...(req.user?.exp ? { 'x-token-exp': String(req.user.exp) } : {}),
       ...(req.project ? { 'x-project-id': req.project.id } : {}),
       ...(req.environment ? { 'x-environment': req.environment } : {}),
-      ...(req.apiKeyRecord?.key_prefix ? { 'x-api-key-prefix': req.apiKeyRecord.key_prefix } : {})
+      ...(req.apiKeyRecord?.key_prefix ? { 'x-api-key-prefix': req.apiKeyRecord.key_prefix } : {}),
+      ...(Array.isArray(req.apiKeyRecord?.scopes) ? { 'x-api-key-scopes': JSON.stringify(req.apiKeyRecord.scopes) } : {})
     };
 
     const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
@@ -31,6 +39,11 @@ export async function forwardProxyRequest(targetUrl, req, res) {
       ...(hasBody ? { body } : {}),
       signal: AbortSignal.timeout(PROXY_TIMEOUT_MS)
     });
+
+    const setCookies = response.headers.getSetCookie?.() || [];
+    if (setCookies.length > 0) {
+      res.setHeader('Set-Cookie', setCookies);
+    }
 
     const contentType = response.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {

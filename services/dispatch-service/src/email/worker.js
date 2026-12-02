@@ -1,5 +1,5 @@
 import { Worker, Queue, UnrecoverableError } from 'bullmq';
-import { createLogger, decryptAES } from '@notification-gateway/shared';
+import { createLogger, decryptAES, maskRecipient, getBullMQWorkerTuning } from '@notification-gateway/shared';
 import { sendEmail } from './sender.js';
 import * as dispatchRepository from '../repositories/dispatchRepository.js';
 
@@ -13,7 +13,8 @@ function resolveVendorCredentials(vendorRecord) {
     return JSON.parse(decryptAES({
       encryptedData: vendorRecord.credential_encrypted,
       iv: vendorRecord.credential_iv,
-      authTag: vendorRecord.credential_auth_tag
+      authTag: vendorRecord.credential_auth_tag,
+      keyVersion: vendorRecord.key_version
     }));
   } catch (err) {
     throw Object.assign(new Error(`Vendor credentials could not be decrypted: ${err.message}`), { isVendorConfigError: true });
@@ -65,7 +66,7 @@ export function startEmailWorker(redisConfig) {
 
   const worker = new Worker('email-queue', async (job) => {
     const { messageId, projectId, recipient, subject, body, isSandbox } = job.data;
-    logger.info({ messageId, recipient }, 'Email job processing');
+    logger.info({ messageId, recipient: maskRecipient(recipient, 'EMAIL') }, 'Email job processing');
 
     // Seluruh proses (termasuk dekripsi credentials) di dalam try agar kegagalan
     // apa pun tercatat ke status-queue — sebelumnya error dekripsi AES di luar try
@@ -113,12 +114,7 @@ export function startEmailWorker(redisConfig) {
   }, {
     connection: redisConfig,
     concurrency: 5,
-    // drainDelay: jeda (ms) sebelum worker polling ulang antrean saat kosong.
-    // Default 5 dtk → 30 dtk agar request ke Upstash jauh lebih hemat.
-    drainDelay: 30000,
-    // stalledInterval: seberapa sering BullMQ memeriksa job yang macet.
-    // Default 30 dtk → 5 mnt agar hemat request Upstash (cek ini memakai Lua tiap interval).
-    stalledInterval: 300000,
+    ...getBullMQWorkerTuning(redisConfig),
     maxStalledCount: 2
   });
 

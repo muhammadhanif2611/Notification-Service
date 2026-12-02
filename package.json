@@ -26,7 +26,11 @@
     "migrate:railway": "node scripts/migrate-railway.js",
     "seed:admin": "node scripts/create-admin-seed.js",
     "setup:smtp": "node scripts/setup-smtp-vendor.js",
-    "deploy:frontend": "cd frontend && npx vercel --prod"
+    "deploy:frontend": "cd frontend && npx vercel --prod",
+    "security:test": "node --test tests/security.test.js",
+    "security:scan": "node scripts/secret-scan.js",
+    "security:audit": "npm audit --omit=dev --audit-level=high",
+    "retention:cleanup": "node scripts/cleanup-retention.js"
   },
   "devDependencies": {
     "concurrently": "^9.2.4",

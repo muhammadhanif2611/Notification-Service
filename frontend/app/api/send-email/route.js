@@ -1,8 +1,38 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import nodemailer from 'nodemailer';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+const ALLOWED_SMTP_PORTS = new Set([25, 465, 587, 2525]);
+
+function isUnsafeSmtpHost(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    return true;
+  }
+  if (net.isIPv4(host)) {
+    const [a, b] = host.split('.').map(Number);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  if (net.isIPv6(host)) {
+    if (host === '::1' || host === '::' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('::ffff:127.') || host.startsWith('::ffff:10.') || host.startsWith('::ffff:169.254.') || host.startsWith('::ffff:192.168.')) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function jsonResponse(payload, status = 200) {
   return Response.json(payload, { status });
@@ -131,6 +161,12 @@ export async function POST(request) {
   if (!credentials?.host) {
     return jsonResponse(
       { success: false, isVendorConfigError: true, error: 'No SMTP host configured for email relay' },
+      400
+    );
+  }
+  if (isUnsafeSmtpHost(credentials.host) || !ALLOWED_SMTP_PORTS.has(Number(credentials.port))) {
+    return jsonResponse(
+      { success: false, isVendorConfigError: true, error: 'Unsafe or unsupported SMTP host/port blocked' },
       400
     );
   }

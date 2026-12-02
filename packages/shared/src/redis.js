@@ -45,3 +45,24 @@ export function buildBullMQConnection() {
     enableReadyCheck: false
   };
 }
+
+/**
+ * Mengembalikan parameter polling worker BullMQ yang adaptif:
+ * - Upstash Redis menggunakan interval lebih jarang untuk menghemat kuota request Lua.
+ * - Redis lokal / self-hosted menggunakan interval agresif agar OTP & retry cepat diproses.
+ * Dapat di-override melalui env BULLMQ_DRAIN_DELAY_MS & BULLMQ_STALLED_INTERVAL_MS.
+ * @param {object} [redisConfig]
+ * @returns {{ drainDelay: number, stalledInterval: number }}
+ */
+export function getBullMQWorkerTuning(redisConfig) {
+  const envDrain = parseInt(process.env.BULLMQ_DRAIN_DELAY_MS || '', 10);
+  const envStalled = parseInt(process.env.BULLMQ_STALLED_INTERVAL_MS || '', 10);
+  const isUpstash =
+    String(redisConfig?.host || '').includes('upstash.io') ||
+    String(process.env.REDIS_URL || '').includes('upstash.io');
+
+  return {
+    drainDelay: Number.isFinite(envDrain) && envDrain > 0 ? envDrain : (isUpstash ? 30000 : 5000),
+    stalledInterval: Number.isFinite(envStalled) && envStalled > 0 ? envStalled : (isUpstash ? 300000 : 30000)
+  };
+}

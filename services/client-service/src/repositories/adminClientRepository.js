@@ -1,8 +1,10 @@
 import { supabase } from '@notification-gateway/database';
+import { sanitizePostgrestSearch } from '@notification-gateway/shared';
 
 export async function findClients({ page, limit, search, status, usage }) {
   let query = supabase.from('admin_client_overview').select('*', { count: 'exact' });
-  if (search) query = query.or(`name.ilike.%${search}%,email.ilike.%${search}%`);
+  const safeSearch = sanitizePostgrestSearch(search);
+  if (safeSearch) query = query.or(`name.ilike.%${safeSearch}%,email.ilike.%${safeSearch}%`);
   if (status !== 'all') query = query.eq('is_active', status === 'active');
   if (usage !== 'all') query = query.eq('has_api_activity', usage === 'used');
   const [result, totals] = await Promise.all([

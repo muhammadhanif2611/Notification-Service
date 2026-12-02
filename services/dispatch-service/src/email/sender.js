@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
-import { createLogger } from '@notification-gateway/shared';
+import { createLogger, maskRecipient } from '@notification-gateway/shared';
 
 const logger = createLogger('dispatch-service');
 
@@ -23,6 +23,13 @@ function getTransporter(credentials) {
   if (cached && Date.now() - cached.createdAt < TRANSPORTER_TTL_MS) {
     return cached.transporter;
   }
+  if (cached?.transporter?.close) {
+    try {
+      cached.transporter.close();
+    } catch {
+      // Ignore close error on expired transporter.
+    }
+  }
 
   const transporter = nodemailer.createTransport({
     host: credentials.host,
@@ -30,7 +37,10 @@ function getTransporter(credentials) {
     secure: credentials.secure || false,
     auth: { user: credentials.user, pass: credentials.pass },
     pool: true,
-    maxConnections: 3
+    maxConnections: 3,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 20000,
   });
 
   transporterCache.set(cacheKey, { transporter, createdAt: Date.now() });
@@ -80,7 +90,7 @@ async function sendViaRelay({ relayUrl, recipient, subject, body, credentials })
  */
 export async function sendEmail({ recipient, subject, body, credentials, isSandbox }) {
   if (isSandbox) {
-    logger.info({ recipient, subject }, '[SANDBOX] Email simulated');
+    logger.info({ recipient: maskRecipient(recipient, 'EMAIL'), subject }, '[SANDBOX] Email simulated');
     return { success: true, providerMessageId: `email.sandbox.${Date.now()}` };
   }
 
@@ -95,7 +105,7 @@ export async function sendEmail({ recipient, subject, body, credentials, isSandb
 
   const relayUrl = process.env.EMAIL_RELAY_URL?.trim();
   if (relayUrl) {
-    logger.info({ recipient, relayUrl }, 'Dispatching email via Vercel Nodemailer relay');
+    logger.info({ recipient: maskRecipient(recipient, 'EMAIL'), relayUrl }, 'Dispatching email via Vercel Nodemailer relay');
     return sendViaRelay({ relayUrl, recipient, subject, body, credentials });
   }
 

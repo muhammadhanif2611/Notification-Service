@@ -1,5 +1,5 @@
 import { Worker, Queue, UnrecoverableError } from 'bullmq';
-import { createLogger, WHATSAPP_SESSION_STATUS } from '@notification-gateway/shared';
+import { createLogger, maskRecipient, WHATSAPP_SESSION_STATUS, getBullMQWorkerTuning } from '@notification-gateway/shared';
 import { sendWhatsApp } from './sender.js';
 import { getProjectSessionStatus } from './session-manager.js';
 import { isNetworkOrSystemError } from './errors.js';
@@ -25,7 +25,7 @@ export function startWhatsAppWorker(redisConfig) {
 
   const worker = new Worker('whatsapp-queue', async (job) => {
     const { messageId, projectId, recipient, body, isSandbox } = job.data;
-    logger.info({ messageId, recipient, body }, 'WhatsApp job processing');
+    logger.info({ messageId, recipient: maskRecipient(recipient, 'WHATSAPP') }, 'WhatsApp job processing');
 
     try {
       const sendResult = await sendWhatsApp({ projectId, recipient, body, isSandbox });
@@ -65,12 +65,7 @@ export function startWhatsAppWorker(redisConfig) {
   }, {
     connection: redisConfig,
     concurrency: 5,
-    // drainDelay: jeda (ms) sebelum worker polling ulang antrean saat kosong.
-    // Default 5 dtk → 30 dtk agar request ke Upstash jauh lebih hemat.
-    drainDelay: 30000,
-    // stalledInterval: seberapa sering BullMQ memeriksa job yang macet.
-    // Default 30 dtk → 5 mnt agar hemat request Upstash (cek ini memakai Lua tiap interval).
-    stalledInterval: 300000,
+    ...getBullMQWorkerTuning(redisConfig),
     maxStalledCount: 2
   });
 

@@ -272,4 +272,61 @@ LANGUAGE sql STABLE AS $$
   GROUP BY channel;
 $$;
 
+-- Phase 7: Security Hardening (MFA/TOTP, API Key IP Whitelist, Encryption Key Versioning)
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS mfa_secret_encrypted TEXT,
+  ADD COLUMN IF NOT EXISTS mfa_backup_codes JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+ALTER TABLE public.api_keys
+  ADD COLUMN IF NOT EXISTS allowed_ips TEXT[] NOT NULL DEFAULT '{}';
+
+ALTER TABLE public.vendors
+  ADD COLUMN IF NOT EXISTS key_version VARCHAR(16) NOT NULL DEFAULT 'v1';
+
+-- Phase 8: Row Level Security (RLS), API Key Scopes & Expiry, and Data Retention RPC
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.templates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.vendors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.notification_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.webhooks_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.suppression_list ENABLE ROW LEVEL SECURITY;
+
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON public.profiles, public.audit_logs, public.projects, public.api_keys,
+      public.templates, public.vendors, public.notification_logs, public.webhooks_log,
+      public.suppression_list FROM anon;
+  END IF;
+END $$;
+
+ALTER TABLE public.api_keys
+  ADD COLUMN IF NOT EXISTS scopes TEXT[] NOT NULL DEFAULT ARRAY['whatsapp:send', 'email:send', 'broadcast'],
+  ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_api_keys_expires_at ON public.api_keys(expires_at);
+
+CREATE OR REPLACE FUNCTION public.cleanup_expired_logs(p_retention_days INT DEFAULT 90)
+RETURNS TABLE(deleted_webhooks BIGINT, deleted_notifications BIGINT)
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  v_cutoff TIMESTAMPTZ := NOW() - make_interval(days => GREATEST(1, p_retention_days));
+  v_wh BIGINT := 0;
+  v_nl BIGINT := 0;
+BEGIN
+  DELETE FROM public.webhooks_log WHERE created_at < v_cutoff;
+  GET DIAGNOSTICS v_wh = ROW_COUNT;
+
+  DELETE FROM public.notification_logs WHERE created_at < v_cutoff;
+  GET DIAGNOSTICS v_nl = ROW_COUNT;
+
+  RETURN QUERY SELECT v_wh, v_nl;
+END;
+$$;
+
 NOTIFY pgrst, 'reload schema';

@@ -5,11 +5,6 @@ import { supabase } from '@notification-gateway/database';
  * Semua query database untuk user profiles ada di sini.
  */
 
-/**
- * Cari profile berdasarkan email.
- * @param {string} email - Email user
- * @returns {Promise<Object|null>} Profile object atau null
- */
 export async function findByEmail(email) {
   const { data, error } = await supabase
     .from('profiles')
@@ -20,11 +15,16 @@ export async function findByEmail(email) {
   return data;
 }
 
-/**
- * Cari active profile berdasarkan email.
- * @param {string} email - Email user
- * @returns {Promise<Object|null>} Profile object atau null
- */
+export async function findById(id) {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
 export async function findActiveByEmail(email) {
   const { data, error } = await supabase
     .from('profiles')
@@ -36,11 +36,6 @@ export async function findActiveByEmail(email) {
   return data;
 }
 
-/**
- * Insert profile baru.
- * @param {Object} profileData - Data profile (email, password_hash, name, role)
- * @returns {Promise<Object>} Created profile
- */
 export async function insert(profileData) {
   const { data, error } = await supabase
     .from('profiles')
@@ -51,10 +46,6 @@ export async function insert(profileData) {
   return data;
 }
 
-/**
- * Update last login timestamp.
- * @param {string} userId - User ID
- */
 export async function updateLastLogin(userId) {
   await supabase
     .from('profiles')
@@ -62,10 +53,6 @@ export async function updateLastLogin(userId) {
     .eq('id', userId);
 }
 
-/**
- * Ambil daftar semua profile (untuk admin).
- * @returns {Promise<Array>} Array of profiles
- */
 export async function findAll() {
   const { data, error } = await supabase
     .from('profiles')
@@ -75,12 +62,6 @@ export async function findAll() {
   return data;
 }
 
-/**
- * Update status aktif profile.
- * @param {string} id - User ID
- * @param {boolean} isActive - Status aktif
- * @returns {Promise<Object>} Updated profile
- */
 export async function setActive(id, isActive) {
   const { data, error } = await supabase
     .from('profiles')
@@ -92,11 +73,6 @@ export async function setActive(id, isActive) {
   return data;
 }
 
-/**
- * Hapus profile.
- * @param {string} id - User ID
- * @returns {Promise<boolean>} Success status
- */
 export async function remove(id) {
   const { error } = await supabase
     .from('profiles')
@@ -106,12 +82,6 @@ export async function remove(id) {
   return true;
 }
 
-/**
- * Update profile (untuk admin edit).
- * @param {string} id - User ID
- * @param {Object} updateData - Data yang akan diupdate
- * @returns {Promise<Object>} Updated profile
- */
 export async function update(id, updateData) {
   const { data, error } = await supabase
     .from('profiles')
@@ -120,5 +90,24 @@ export async function update(id, updateData) {
     .select('id, email, name, role, is_active, created_at')
     .single();
   if (error) throw error;
+  return data;
+}
+
+export async function updateMfa(id, mfaFields) {
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({ ...mfaFields, updated_at: new Date().toISOString() })
+    .eq('id', id)
+    .select('id, email, name, role, mfa_enabled')
+    .single();
+  if (error) {
+    if (error.code === 'PGRST204' || error.code === '42703') {
+      const migrationErr = new Error('MFA database columns are not migrated yet. Run Phase 7 migration SQL first.');
+      migrationErr.statusCode = 503;
+      migrationErr.errorCode = 'MIGRATION_REQUIRED';
+      throw migrationErr;
+    }
+    throw error;
+  }
   return data;
 }

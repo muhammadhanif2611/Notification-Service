@@ -31,10 +31,10 @@ export function useApiKeys(projectId = null) {
     }
   }, [projectId]);
 
-  const createKey = async (projectId, name, environment) => {
+  const createKey = async (projectId, name, environment, allowedIps = [], scopes = ["whatsapp:send", "email:send", "broadcast"], expiresAt = null) => {
     setLoading(true);
     try {
-      const res = await apiPost("/v1/clients/api-keys", { projectId, name, environment });
+      const res = await apiPost("/v1/clients/api-keys", { projectId, name, environment, allowedIps, scopes, expiresAt });
       await fetchKeys();
       return res.data;
     } catch (err) {
@@ -73,9 +73,10 @@ export function useApiKeys(projectId = null) {
     }
   };
 
-  const updateKey = async (id, name) => {
+  const updateKey = async (id, payload) => {
+    const body = typeof payload === "string" ? { name: payload } : payload;
     try {
-      const res = await apiPut(`/v1/clients/api-keys/${id}`, { name });
+      const res = await apiPut(`/v1/clients/api-keys/${id}`, body);
       await fetchKeys();
       return res.data;
     } catch (err) {

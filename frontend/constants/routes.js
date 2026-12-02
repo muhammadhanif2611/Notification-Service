@@ -21,5 +21,6 @@ export const ROUTES = Object.freeze({
     WA_SESSION: "/admin/wa-session",
     USERS: "/admin/users",
     SUPPRESSION_LIST: "/admin/suppression-list",
+    SECURITY: "/admin/security",
   },
 });

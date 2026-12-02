@@ -1,10 +1,19 @@
-import { verifyApiKey, verifyAuthToken, extractKeyPreview, createLogger } from '@notification-gateway/shared';
+import {
+  verifyApiKey,
+  verifyAuthToken,
+  extractKeyPreview,
+  extractClientIp,
+  isIpAllowed,
+  isTokenBlacklisted,
+  parseCookies,
+  createLogger,
+} from '@notification-gateway/shared';
 import * as apiKeyRepository from '../repositories/apiKeyRepository.js';
 import * as profileRepository from '../repositories/profileRepository.js';
 
 const logger = createLogger('gateway-service');
 
-// Middleware autentikasi API Key, JWT Bearer token, dan pemeriksaan role.
+// Middleware autentikasi API Key (+ IP Whitelisting), JWT Bearer/Cookie (+ Blacklist), dan pemeriksaan role.
 export async function apiKeyAuth(req, res, next) {
   const apiKey = req.headers['x-api-key'];
   if (!apiKey) {
@@ -22,10 +31,23 @@ export async function apiKeyAuth(req, res, next) {
       return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Invalid or inactive API Key.' } });
     }
 
-    const matchedKey = keys.find((keyRecord) => keyRecord.key_hash) || null;
-    const isValid = matchedKey ? await verifyApiKey(apiKey, matchedKey.key_hash) : false;
-    if (!isValid) {
+    let matchedKey = null;
+    for (const keyRecord of keys) {
+      if (keyRecord.key_hash && await verifyApiKey(apiKey, keyRecord.key_hash)) {
+        matchedKey = keyRecord;
+        break;
+      }
+    }
+
+    if (!matchedKey) {
       return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Invalid or inactive API Key.' } });
+    }
+
+    if (matchedKey.expires_at && new Date(matchedKey.expires_at).getTime() <= Date.now()) {
+      return res.status(401).json({
+        success: false,
+        error: { code: 'API_KEY_EXPIRED', message: 'API Key has expired. Please rotate or generate a new key.' },
+      });
     }
 
     if (!matchedKey?.projects?.is_active) {
@@ -34,6 +56,15 @@ export async function apiKeyAuth(req, res, next) {
 
     if (matchedKey.projects.owner_id && matchedKey.projects.profiles?.is_active !== true) {
       return res.status(401).json({ success: false, error: { code: 'ACCOUNT_INACTIVE', message: 'Client account is inactive.' } });
+    }
+
+    const clientIp = extractClientIp(req);
+    if (!isIpAllowed(clientIp, matchedKey.allowed_ips)) {
+      logger.warn({ keyId: matchedKey.id, clientIp }, 'API Key request rejected by IP whitelist');
+      return res.status(403).json({
+        success: false,
+        error: { code: 'IP_NOT_ALLOWED', message: 'Request IP address is not whitelisted for this API Key.' },
+      });
     }
 
     req.project = matchedKey.projects;
@@ -49,15 +80,28 @@ export async function apiKeyAuth(req, res, next) {
   }
 }
 
-export async function jwtAuth(req, res, next) {
+function extractAccessToken(req) {
   const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) {
+  if (authHeader?.startsWith('Bearer ')) {
+    return authHeader.split(' ')[1];
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  return cookies.ngw_access_token || null;
+}
+
+export async function jwtAuth(req, res, next) {
+  const rawToken = extractAccessToken(req);
+  if (!rawToken) {
     return res.status(401).json({ success: false, error: { code: 'MISSING_TOKEN', message: 'Authorization Bearer token is required.' } });
   }
 
-  const decoded = verifyAuthToken(authHeader.split(' ')[1]);
+  const decoded = verifyAuthToken(rawToken);
   if (!decoded) {
     return res.status(401).json({ success: false, error: { code: 'INVALID_TOKEN', message: 'Token is invalid or expired.' } });
+  }
+
+  if (decoded.jti && await isTokenBlacklisted(decoded.jti)) {
+    return res.status(401).json({ success: false, error: { code: 'TOKEN_REVOKED', message: 'Session has been revoked. Please log in again.' } });
   }
 
   try {

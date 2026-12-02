@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { writeAuditLog } from '@notification-gateway/database';
 import { createLogger } from '@notification-gateway/shared';
 import { AppError } from '../middlewares/errorHandler.js';
 import * as sessionManager from '../whatsapp/session-manager.js';
@@ -125,12 +126,21 @@ export async function listAllSessions(req, res, next) {
 // Controller: force-disconnect sesi WA satu project (admin only)
 export async function disconnectSessionByProject(req, res, next) {
   try {
-    const { projectId } = req.params;
-    if (!projectId) {
-      throw new AppError('projectId param is required', 400, 'VALIDATION_ERROR');
+    const validation = projectQuerySchema.safeParse({ projectId: req.params.projectId });
+    if (!validation.success) {
+      throw new AppError('projectId param must be a valid UUID', 400, 'VALIDATION_ERROR', validation.error.errors);
     }
 
+    const { projectId } = validation.data;
     await sessionManager.disconnectProject(projectId);
+
+    writeAuditLog({
+      userId: req.user?.userId || null,
+      action: 'ADMIN_DISCONNECT_WA_SESSION',
+      targetEntity: 'wa_sessions',
+      detail: `Admin disconnected WhatsApp session for project ${projectId}`,
+    });
+
     logger.info({ projectId, adminId: req.user?.userId }, 'WhatsApp session force-disconnected by admin');
     return res.json({ success: true, message: `Session for project ${projectId} disconnected.` });
   } catch (err) { next(err); }

@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { Copy, Check, Send, Eye, EyeOff, RefreshCw, ShieldCheck, ArrowRight } from "lucide-react";
+import { Copy, Check, Send, Eye, EyeOff, RefreshCw, ShieldCheck, ArrowRight, RotateCcw } from "lucide-react";
 import { useProjectContext } from "@/lib/project-context";
-import { apiGet, apiPut } from "@/lib/api";
+import { apiGet, apiPut, apiPost } from "@/lib/api";
 import Alert from "@/components/shared/Alert";
 import { ROUTES } from "@/constants/routes";
 
@@ -17,7 +17,7 @@ const EVENT_OPTIONS = [
 export default function WebhookPage() {
   const { activeProject, loading: projectLoading, refetch } = useProjectContext();
   const [url, setUrl] = useState("");
-  const [secret, setSecret] = useState("whsec_9f8e7d6c5b4a3210");
+  const [secret, setSecret] = useState("");
   const [showSecret, setShowSecret] = useState(false);
   const [copied, setCopied] = useState(false);
   const [events, setEvents] = useState(["message.delivered", "message.failed"]);
@@ -26,6 +26,10 @@ export default function WebhookPage() {
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [webhookLogs, setWebhookLogs] = useState([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [replayingId, setReplayingId] = useState(null);
+  const [replayFeedback, setReplayFeedback] = useState(null);
 
   const projectId = activeProject?.id;
   const [syncedProjectId, setSyncedProjectId] = useState(null);
@@ -41,6 +45,48 @@ export default function WebhookPage() {
   }
 
   const loading = projectLoading || (!!projectId && projectId !== syncedProjectId);
+
+  const loadWebhookLogs = useCallback(async (targetProjectId) => {
+    if (!targetProjectId) return;
+    setLogsLoading(true);
+    try {
+      const res = await apiGet(`/v1/webhooks/logs?projectId=${targetProjectId}&limit=15`, { skipDedupe: true });
+      setWebhookLogs(res?.data || []);
+    } catch {
+      setWebhookLogs([]);
+    } finally {
+      setLogsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!projectId) return;
+    let active = true;
+    apiGet(`/v1/webhooks/logs?projectId=${projectId}&limit=15`, { skipDedupe: true })
+      .then((res) => {
+        if (active) setWebhookLogs(res?.data || []);
+      })
+      .catch(() => {
+        if (active) setWebhookLogs([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [projectId]);
+
+  const handleReplay = async (logId) => {
+    setReplayingId(logId);
+    setReplayFeedback(null);
+    try {
+      await apiPost(`/v1/webhooks/logs/${logId}/replay`, {});
+      setReplayFeedback({ type: "success", message: "Webhook dijadwalkan ulang ke antrean pengiriman." });
+      await loadWebhookLogs(projectId);
+    } catch (err) {
+      setReplayFeedback({ type: "error", message: err.message });
+    } finally {
+      setReplayingId(null);
+    }
+  };
 
   const toggleEvent = (id) =>
     setEvents((prev) => (prev.includes(id) ? prev.filter((e) => e !== id) : [...prev, id]));
@@ -257,6 +303,86 @@ export default function WebhookPage() {
         </div>
       )}
 
+      <div className="bg-[var(--neutral-surface)] border border-[var(--neutral-border)] rounded-xl p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">Riwayat Pengiriman Webhook &amp; Replay</h3>
+            <p className="text-xs text-[var(--text-muted)]">Pengiriman gagal otomatis dicoba ulang 5x via antrean persisten, dan bisa dikirim ulang manual di sini.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadWebhookLogs(projectId)}
+            disabled={logsLoading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--neutral-border)] text-xs font-medium text-[var(--text-secondary)] hover:bg-zinc-50 dark:hover:bg-zinc-800/50 disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={logsLoading ? "animate-spin" : ""} />
+            Muat Ulang
+          </button>
+        </div>
+
+        {replayFeedback && (
+          <Alert variant={replayFeedback.type === "error" ? "error" : "success"}>
+            {replayFeedback.message}
+          </Alert>
+        )}
+
+        {logsLoading ? (
+          <div className="text-xs text-[var(--text-muted)]">Memuat riwayat webhook...</div>
+        ) : webhookLogs.length === 0 ? (
+          <div className="text-xs text-[var(--text-muted)]">Belum ada riwayat pengiriman webhook untuk aplikasi ini.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-[var(--neutral-border)] text-left text-[var(--text-muted)]">
+                  <th className="py-2 pr-3 font-medium">Waktu</th>
+                  <th className="py-2 pr-3 font-medium">Message ID</th>
+                  <th className="py-2 pr-3 font-medium">Status HTTP</th>
+                  <th className="py-2 text-right font-medium">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--neutral-border)]">
+                {webhookLogs.map((log) => {
+                  const isOk = log.http_status >= 200 && log.http_status < 300;
+                  return (
+                    <tr key={log.id}>
+                      <td className="py-2 pr-3 font-mono text-[var(--text-secondary)] whitespace-nowrap">
+                        {log.created_at ? new Date(log.created_at).toLocaleString("id-ID") : "-"}
+                      </td>
+                      <td className="py-2 pr-3 font-mono text-[var(--text-primary)]">
+                        {log.message_id || "-"}
+                      </td>
+                      <td className="py-2 pr-3">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-md font-mono font-semibold ${
+                          isOk
+                            ? "bg-[var(--status-delivered-bg)] text-[var(--status-delivered-text)]"
+                            : "bg-[var(--status-failed-bg)] text-[var(--status-failed-text)]"
+                        }`}>
+                          {log.http_status ? `HTTP ${log.http_status}` : "FAILED / TIMEOUT"}
+                        </span>
+                      </td>
+                      <td className="py-2 text-right">
+                        {!isOk && (
+                          <button
+                            type="button"
+                            onClick={() => handleReplay(log.id)}
+                            disabled={replayingId === log.id}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--neutral-border)] font-medium text-[var(--text-primary)] hover:bg-zinc-50 dark:hover:bg-zinc-800/50 disabled:opacity-50"
+                          >
+                            <RotateCcw size={12} className={replayingId === log.id ? "animate-spin" : ""} />
+                            {replayingId === log.id ? "Mengirim..." : "Replay"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       <div className="bg-[var(--neutral-surface)] border border-[var(--neutral-border)] rounded-xl p-5 space-y-3">
         <div className="flex items-center gap-2">
           <ShieldCheck size={16} className="text-amber-600 dark:text-amber-400" />
@@ -268,7 +394,7 @@ export default function WebhookPage() {
           <li>Setiap status pesan berubah (SENT/FAILED), gateway mengirim HTTP POST ke endpoint Anda dengan format event <code className="font-mono">{"{ type, created_at, data }"}</code>.</li>
           <li>Setiap request menyertakan header <code className="font-mono">webhook-id</code>, <code className="font-mono">webhook-timestamp</code>, dan <code className="font-mono">webhook-signature</code> (HMAC-SHA256).</li>
           <li>Verifikasi signature menggunakan HMAC-SHA256 sesuai contoh kode multi-bahasa agar request palsu &amp; replay attack tertolak otomatis.</li>
-          <li>Balas HTTP 200 dalam 5 detik. Jika gagal, gateway melakukan retry hingga 3x dengan exponential backoff.</li>
+          <li>Balas HTTP 200 dalam 5 detik. Jika gagal, gateway melakukan retry persisten hingga 5x (exponential backoff) dan menyediakan tombol Replay manual di atas.</li>
         </ol>
 
         <div className="pt-2">

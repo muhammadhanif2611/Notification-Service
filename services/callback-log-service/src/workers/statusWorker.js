@@ -1,5 +1,5 @@
 import { Worker } from 'bullmq';
-import { NOTIFICATION_STATUS, createLogger } from '@notification-gateway/shared';
+import { NOTIFICATION_STATUS, decryptCompact, createLogger, getBullMQWorkerTuning } from '@notification-gateway/shared';
 import * as callbackLogRepository from '../repositories/callbackLogRepository.js';
 import { queueDebouncedWebhook } from '../services/webhookService.js';
 
@@ -57,6 +57,10 @@ export function startStatusWorker(redisConfig) {
         const subscribed = projectRecord.webhook_events;
         if (Array.isArray(subscribed) && subscribed.length > 0 && !subscribed.includes(eventType)) return;
 
+        const decryptedSecret = projectRecord.webhook_secret
+          ? decryptCompact(projectRecord.webhook_secret)
+          : null;
+
         // Alirkan ke webhook debouncer: tidak menembak HTTP terus menerus
         queueDebouncedWebhook({
           projectId,
@@ -64,7 +68,7 @@ export function startStatusWorker(redisConfig) {
           status,
           error,
           webhookUrl: projectRecord.webhook_url,
-          webhookSecret: projectRecord.webhook_secret
+          webhookSecret: decryptedSecret
         });
       }
     } catch (err) {
@@ -73,8 +77,7 @@ export function startStatusWorker(redisConfig) {
   }, {
     connection: redisConfig,
     concurrency: 5,
-    drainDelay: 30000,
-    stalledInterval: 300000,
+    ...getBullMQWorkerTuning(redisConfig),
     maxStalledCount: 2
   });
 

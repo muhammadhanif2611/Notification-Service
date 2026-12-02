@@ -1,22 +1,42 @@
 import { supabase } from '@notification-gateway/database';
 
-const API_KEY_SELECT = 'id, project_id, name, key_prefix, key_preview, environment, is_active, last_used_at, created_at';
+const DEFAULT_SCOPES = ['whatsapp:send', 'email:send', 'broadcast'];
+
+function sanitizeApiKeyRecord(record) {
+  if (!record) return record;
+  const { key_hash, ...safe } = record;
+  return {
+    ...safe,
+    allowed_ips: Array.isArray(safe.allowed_ips) ? safe.allowed_ips : [],
+    scopes: Array.isArray(safe.scopes) && safe.scopes.length > 0 ? safe.scopes : [...DEFAULT_SCOPES],
+    expires_at: safe.expires_at ?? null,
+  };
+}
+
+function isMissingColumnError(error) {
+  return error?.code === 'PGRST204' || error?.code === '42703';
+}
+
+function stripOptionalPhaseColumns(payload) {
+  const { allowed_ips, scopes, expires_at, ...core } = payload;
+  return core;
+}
 
 // Repository akses database tabel 'api_keys' pada client-service.
 export async function findByIdWithProject(keyId) {
   const { data, error } = await supabase
     .from('api_keys')
-    .select('*, projects(slug, name, owner_id)')
+    .select('*, projects(slug, name, owner_id, is_active)')
     .eq('id', keyId)
-    .single();
+    .maybeSingle();
   if (error) throw error;
-  return data;
+  return data ? sanitizeApiKeyRecord(data) : null;
 }
 
 export async function findAll({ ownerId = null, projectId = null } = {}) {
   let query = supabase
     .from('api_keys')
-    .select(`${API_KEY_SELECT}, projects!inner(name, slug, owner_id)`)
+    .select('*, projects!inner(name, slug, owner_id)')
     .order('created_at', { ascending: false });
 
   if (ownerId) query = query.eq('projects.owner_id', ownerId);
@@ -24,28 +44,54 @@ export async function findAll({ ownerId = null, projectId = null } = {}) {
 
   const { data, error } = await query;
   if (error) throw error;
-  return data;
+  return (data || []).map(sanitizeApiKeyRecord);
 }
 
 export async function insert(keyData) {
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('api_keys')
     .insert(keyData)
-    .select(API_KEY_SELECT)
+    .select('*')
     .single();
+
+  if (error && isMissingColumnError(error) && ('allowed_ips' in keyData || 'scopes' in keyData || 'expires_at' in keyData)) {
+    ({ data, error } = await supabase
+      .from('api_keys')
+      .insert(stripOptionalPhaseColumns(keyData))
+      .select('*')
+      .single());
+  }
+
   if (error) throw error;
-  return data;
+  return sanitizeApiKeyRecord(data);
 }
 
-export async function updateById(keyId, updateData, selectFields = API_KEY_SELECT) {
-  const { data, error } = await supabase
+export async function updateById(keyId, updateData) {
+  let { data, error } = await supabase
     .from('api_keys')
     .update(updateData)
     .eq('id', keyId)
-    .select(selectFields)
-    .single();
+    .select('*')
+    .maybeSingle();
+
+  if (error && isMissingColumnError(error) && ('allowed_ips' in updateData || 'scopes' in updateData || 'expires_at' in updateData)) {
+    const fallbackData = stripOptionalPhaseColumns(updateData);
+    if (Object.keys(fallbackData).length === 0) {
+      throw Object.assign(
+        new Error('Security columns (allowed_ips/scopes/expires_at) are not migrated yet. Run Phase 7 & 8 migration SQL first.'),
+        { statusCode: 503, errorCode: 'MIGRATION_REQUIRED' }
+      );
+    }
+    ({ data, error } = await supabase
+      .from('api_keys')
+      .update(fallbackData)
+      .eq('id', keyId)
+      .select('*')
+      .maybeSingle());
+  }
+
   if (error) throw error;
-  return data;
+  return sanitizeApiKeyRecord(data);
 }
 
 export async function deleteById(keyId) {

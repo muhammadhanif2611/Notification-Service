@@ -13,18 +13,33 @@ const defaultJobOptions = {
   removeOnFail: { count: 500, age: 86400 }
 };
 
-/**
- * BullMQ Queue: WhatsApp Channel
- */
-export const whatsappQueue = new Queue('whatsapp-queue', {
-  connection: config.redis,
-  defaultJobOptions
-});
+function createLazyQueue(name) {
+  let instance = null;
+  const getInstance = () => {
+    if (!instance) {
+      instance = new Queue(name, {
+        connection: config.redis,
+        defaultJobOptions
+      });
+    }
+    return instance;
+  };
+  return new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'then') return undefined;
+      const q = getInstance();
+      const value = q[prop];
+      return typeof value === 'function' ? value.bind(q) : value;
+    }
+  });
+}
 
 /**
- * BullMQ Queue: Email Channel
+ * BullMQ Queue: WhatsApp Channel (lazy-initialized)
  */
-export const emailQueue = new Queue('email-queue', {
-  connection: config.redis,
-  defaultJobOptions
-});
+export const whatsappQueue = createLazyQueue('whatsapp-queue');
+
+/**
+ * BullMQ Queue: Email Channel (lazy-initialized)
+ */
+export const emailQueue = createLazyQueue('email-queue');

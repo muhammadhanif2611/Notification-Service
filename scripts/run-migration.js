@@ -25,7 +25,9 @@ const MIGRATIONS = [
   '20261023_remove_template_approval.sql',
   '20261101_phase6_stats_trend.sql',
   '20261101_phase6_suppression_list.sql',
-  '20261101_phase6_webhook_events.sql'
+  '20261101_phase6_webhook_events.sql',
+  '20261202_phase7_security_hardening.sql',
+  '20261202_phase8_rls_scopes_retention.sql'
 ];
 
 const REQUIRED_RELATIONS = [

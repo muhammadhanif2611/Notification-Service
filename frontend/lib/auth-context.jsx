@@ -9,32 +9,39 @@ const AuthContext = createContext(null);
 const TOKEN_KEY = "ngw_token";
 const USER_KEY = "ngw_user";
 
-/**
- * AuthProvider — Context provider untuk autentikasi dashboard.
- * Login via gateway → auth-service (POST /v1/auth/login).
- * Token JWT disimpan di localStorage (expiry 8 jam sesuai IMPLEMENTATION_PLAN).
- * Sesi juga dibatasi idle timeout 30 menit (lihat lib/useIdleTimeout.js) —
- * murni client-side sehingga tidak menambah request ke server/Redis.
- * @param {object} props
- * @param {React.ReactNode} props.children
- * @returns {JSX.Element}
- */
 function readStoredSession() {
   try {
-    const storedToken = localStorage.getItem(TOKEN_KEY);
-    const storedUser = localStorage.getItem(USER_KEY);
+    // Prefer sessionStorage (short-lived access token); migrate/clear any legacy localStorage token.
+    const storedToken = sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
+    const storedUser = sessionStorage.getItem(USER_KEY) || localStorage.getItem(USER_KEY);
     if (storedToken && storedUser) {
+      sessionStorage.setItem(TOKEN_KEY, storedToken);
+      sessionStorage.setItem(USER_KEY, storedUser);
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(USER_KEY);
       return { token: storedToken, user: JSON.parse(storedUser) };
     }
   } catch {
-    // localStorage tidak tersedia
+    // Storage unavailable
   }
   return { token: null, user: null };
 }
 
+function saveSession(jwt, userData) {
+  sessionStorage.setItem(TOKEN_KEY, jwt);
+  sessionStorage.setItem(USER_KEY, JSON.stringify(userData));
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+
+function clearSession() {
+  sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(USER_KEY);
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+
 export function AuthProvider({ children }) {
-  // Session dibaca sinkron via lazy initializer saat mount di client.
-  // loading=false karena tidak ada proses async untuk restore session.
   const [session, setSession] = useState(() => {
     if (typeof window === "undefined") return { token: null, user: null };
     return readStoredSession();
@@ -44,26 +51,43 @@ export function AuthProvider({ children }) {
   const { user, token } = session;
   const loading = false;
 
-  const login = useCallback(async (email, password) => {
-    const res = await apiPost("/v1/auth/login", { email, password });
-    const data = res.data || res;
-    const { token: jwt, user: userData } = data;
-
-    if (!jwt) throw new Error("Token tidak diterima dari server");
-
-    localStorage.setItem(TOKEN_KEY, jwt);
-    localStorage.setItem(USER_KEY, JSON.stringify(userData));
+  const finalizeLogin = useCallback((jwt, userData) => {
+    saveSession(jwt, userData);
     setSession({ token: jwt, user: userData });
-
-    // Redirect berdasarkan role
     const target = userData?.role === "admin" ? "/admin/control-center" : "/client";
     router.push(target);
     return userData;
   }, [router]);
 
-  const logout = useCallback(() => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+  const login = useCallback(async (email, password) => {
+    const res = await apiPost("/v1/auth/login", { email, password }, { skipAuthRefresh: true });
+    const data = res.data || res;
+
+    if (data?.mfaRequired && data?.mfaToken) {
+      return { mfaRequired: true, mfaToken: data.mfaToken, user: data.user };
+    }
+
+    const { token: jwt, user: userData } = data;
+    if (!jwt) throw new Error("Token tidak diterima dari server");
+
+    return finalizeLogin(jwt, userData);
+  }, [finalizeLogin]);
+
+  const verifyMfaLogin = useCallback(async (mfaToken, code) => {
+    const res = await apiPost("/v1/auth/mfa/verify-login", { mfaToken, code }, { skipAuthRefresh: true });
+    const data = res.data || res;
+    const { token: jwt, user: userData } = data;
+    if (!jwt) throw new Error("Token tidak diterima dari server");
+    return finalizeLogin(jwt, userData);
+  }, [finalizeLogin]);
+
+  const logout = useCallback(async () => {
+    try {
+      await apiPost("/v1/auth/logout", {}, { skipAuthRefresh: true });
+    } catch {
+      // Ignore network/expired errors on logout; always clear client session.
+    }
+    clearSession();
     setSession({ token: null, user: null });
     router.push("/login");
   }, [router]);
@@ -74,27 +98,19 @@ export function AuthProvider({ children }) {
   }, [token]);
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout, getAuthHeaders, isAdmin: user?.role === "admin" }}>
+    <AuthContext.Provider value={{ user, token, loading, login, verifyMfaLogin, logout, getAuthHeaders, isAdmin: user?.role === "admin" }}>
       {children}
     </AuthContext.Provider>
   );
 }
 
-/**
- * useAuth — Hook untuk mengakses auth context.
- * @returns {{ user: object|null, token: string|null, loading: boolean, login: Function, logout: Function, getAuthHeaders: Function, isAdmin: boolean }}
- */
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth harus digunakan dalam AuthProvider");
   return ctx;
 }
 
-/**
- * getStoredToken — Helper untuk mendapatkan token dari localStorage (di luar React).
- * @returns {string|null}
- */
 export function getStoredToken() {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(TOKEN_KEY);
+  return sessionStorage.getItem(TOKEN_KEY) || localStorage.getItem(TOKEN_KEY);
 }

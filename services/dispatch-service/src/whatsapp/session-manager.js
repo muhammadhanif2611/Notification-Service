@@ -2,11 +2,11 @@ import path from 'node:path';
 import fs from 'node:fs';
 import qrcode from 'qrcode-terminal';
 import makeWASocket, {
-  useMultiFileAuthState,
   fetchLatestBaileysVersion,
   DisconnectReason
 } from '@whiskeysockets/baileys';
 import { createLogger, WHATSAPP_SESSION_STATUS } from '@notification-gateway/shared';
+import { useEncryptedMultiFileAuthState, readEncryptedSessionFile } from './encrypted-auth-state.js';
 import { createFlaggedError } from './errors.js';
 
 const logger = createLogger('dispatch-service');
@@ -143,7 +143,7 @@ async function connectSocket(projectId) {
   await state.credentialsPromise;
   if (state.generation !== generation) return null;
   const sessionPath = resolveProjectSessionPath(projectId);
-  const { state: authState, saveCreds } = await useMultiFileAuthState(sessionPath);
+  const { state: authState, saveCreds } = await useEncryptedMultiFileAuthState(sessionPath);
   const version = await getCachedBaileysVersion();
   if (state.generation !== generation) return null;
 
@@ -470,8 +470,8 @@ export async function restoreProjectSessions() {
   for (const entry of entries) {
     if (!entry.isDirectory() || !UUID_REGEX.test(entry.name)) continue;
     try {
-      const credentials = JSON.parse(await fs.promises.readFile(path.join(baseDir, entry.name, 'creds.json'), 'utf8'));
-      if (!credentials.registered) continue;
+      const credentials = await readEncryptedSessionFile(path.join(baseDir, entry.name, 'creds.json'));
+      if (!credentials?.registered) continue;
     } catch (err) {
       logger.warn({ projectId: entry.name, err: err.message }, 'Could not read saved WhatsApp session');
       continue;

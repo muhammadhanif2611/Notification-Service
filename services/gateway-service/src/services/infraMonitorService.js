@@ -5,7 +5,7 @@ import { createLogger } from '@notification-gateway/shared';
 const logger = createLogger('gateway-service:infra-monitor');
 
 const HEALTH_TIMEOUT_MS = 3000;
-const QUEUE_NAMES = ['email-queue', 'whatsapp-queue', 'status-queue'];
+const QUEUE_NAMES = ['email-queue', 'whatsapp-queue', 'status-queue', 'webhook-queue'];
 const startedAt = Date.now();
 
 async function pingService(baseUrl) {

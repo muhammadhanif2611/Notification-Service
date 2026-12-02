@@ -21,4 +21,5 @@ export const ADMIN_MENU_ITEMS = [
   { label: "WhatsApp Session", href: ROUTES.ADMIN.WA_SESSION, icon: "MessageSquare" },
   { label: "Kelola Pengguna", href: ROUTES.ADMIN.USERS, icon: "Users" },
   { label: "Suppression List", href: ROUTES.ADMIN.SUPPRESSION_LIST, icon: "UserX" },
+  { label: "Keamanan & 2FA", href: ROUTES.ADMIN.SECURITY, icon: "Shield" },
 ];

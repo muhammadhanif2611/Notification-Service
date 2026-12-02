@@ -1,0 +1,28 @@
+name: Security Checks
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Run security tests (if present)
+        run: |
+          if [ -f tests/security.test.js ]; then
+            npm run security:test
+          else
+            echo "Skipping tests/security.test.js (gitignored local tests)"
+          fi
+      - run: npm run security:scan
+      - run: npm run security:audit
+      - run: npm run lint --workspace=frontend

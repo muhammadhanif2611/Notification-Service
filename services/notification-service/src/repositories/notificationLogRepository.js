@@ -46,3 +46,20 @@ export async function findSuppressedContacts(contacts, channel) {
   if (error) return [];
   return data || [];
 }
+
+/**
+ * Menandai log notifikasi sebagai FAILED apabila proses push ke BullMQ gagal setelah insert DB.
+ * @param {string[]} messageIds
+ * @param {string} errorMessage
+ */
+export async function markFailedByMessageIds(messageIds, errorMessage) {
+  if (!Array.isArray(messageIds) || messageIds.length === 0) return;
+  const { error } = await supabase
+    .from('notification_logs')
+    .update({
+      status: NOTIFICATION_STATUS.FAILED,
+      error_message: errorMessage || 'Failed to enqueue notification job'
+    })
+    .in('message_id', messageIds);
+  if (error) throw error;
+}

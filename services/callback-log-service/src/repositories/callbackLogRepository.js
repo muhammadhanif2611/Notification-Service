@@ -19,13 +19,26 @@ export async function findProjectWebhook(projectId) {
   return data;
 }
 
-export async function findRecentLogs({ projectId = null, channel = null, statuses = null, limit = 100, page = 1 } = {}) {
+export async function findOwnedProjectIds(ownerId) {
+  if (!ownerId) return [];
+  const { data, error } = await supabase
+    .from('projects')
+    .select('id')
+    .eq('owner_id', ownerId);
+  if (error) throw error;
+  return (data || []).map((p) => p.id);
+}
+
+export async function findRecentLogs({ projectId = null, projectIds = null, channel = null, statuses = null, limit = 100, page = 1 } = {}) {
+  if (Array.isArray(projectIds) && projectIds.length === 0) return [];
+
   let query = supabase
     .from('notification_logs')
     .select('*, projects(name, slug)')
     .order('created_at', { ascending: false });
 
   if (projectId) query = query.eq('project_id', projectId);
+  else if (Array.isArray(projectIds)) query = query.in('project_id', projectIds);
   if (channel) query = query.eq('channel', channel);
   if (statuses?.length) query = query.in('status', statuses);
 
@@ -205,4 +218,113 @@ export async function insertSuppression({ contact, channel, reason, sourceLogId 
 export async function deleteSuppression(id) {
   const { error } = await supabase.from('suppression_list').delete().eq('id', id);
   if (error) throw error;
+}
+
+const SECURITY_ALERT_ACTIONS = [
+  'LOGIN_LOCKED',
+  'MFA_LOCKED',
+  'MFA_DISABLED',
+  'ADMIN_SUSPEND_USER',
+  'ADMIN_DELETE_USER',
+  'CREATE_VENDOR',
+  'UPDATE_VENDOR',
+  'DELETE_VENDOR',
+  'ADMIN_DISCONNECT_WA_SESSION',
+];
+
+export async function findAuditLogs({ action = null, limit = 50, page = 1 } = {}) {
+  let query = supabase
+    .from('audit_logs')
+    .select('id, user_id, action, target_entity, detail, created_at, profiles(name, email, role)')
+    .order('created_at', { ascending: false });
+
+  if (action && action !== 'ALL') {
+    query = query.eq('action', action);
+  }
+
+  const offset = (page - 1) * limit;
+  query = query.range(offset, offset + limit - 1);
+
+  const { data, error } = await query;
+  if (error) throw error;
+  return data || [];
+}
+
+export async function findSecurityAlerts(hours = 24) {
+  const since = new Date(Date.now() - hours * 3600 * 1000).toISOString();
+  const { data, error } = await supabase
+    .from('audit_logs')
+    .select('id, user_id, action, target_entity, detail, created_at, profiles(name, email)')
+    .in('action', SECURITY_ALERT_ACTIONS)
+    .gte('created_at', since)
+    .order('created_at', { ascending: false })
+    .limit(50);
+
+  if (error) throw error;
+  const rows = data || [];
+  const counts = {
+    lockouts: rows.filter((r) => r.action === 'LOGIN_LOCKED' || r.action === 'MFA_LOCKED').length,
+    vendorChanges: rows.filter((r) => ['CREATE_VENDOR', 'UPDATE_VENDOR', 'DELETE_VENDOR'].includes(r.action)).length,
+    adminActions: rows.filter((r) => ['MFA_DISABLED', 'ADMIN_SUSPEND_USER', 'ADMIN_DELETE_USER', 'ADMIN_DISCONNECT_WA_SESSION'].includes(r.action)).length,
+    totalAlerts: rows.length,
+  };
+  return { counts, recent: rows };
+}
+
+export async function findWebhookLogs({ projectId = null, projectIds = null, status = null, limit = 30, page = 1 } = {}) {
+  if (Array.isArray(projectIds) && projectIds.length === 0) return [];
+
+  let query = supabase
+    .from('webhooks_log')
+    .select('id, notification_id, message_id, webhook_url, payload_sent, http_status, delivered_at, created_at, notification_logs!inner(project_id)')
+    .order('created_at', { ascending: false });
+
+  if (projectId) query = query.eq('notification_logs.project_id', projectId);
+  else if (Array.isArray(projectIds)) query = query.in('notification_logs.project_id', projectIds);
+
+  if (status === 'failed') {
+    query = query.or('http_status.is.null,http_status.lt.200,http_status.gte.300');
+  } else if (status === 'delivered') {
+    query = query.gte('http_status', 200).lt('http_status', 300);
+  }
+
+  const offset = (page - 1) * limit;
+  query = query.range(offset, offset + limit - 1);
+
+  const { data, error } = await query;
+  if (error) throw error;
+  return data || [];
+}
+
+export async function findWebhookLogById(id) {
+  const { data, error } = await supabase
+    .from('webhooks_log')
+    .select('id, notification_id, message_id, webhook_url, payload_sent, http_status, delivered_at, created_at, notification_logs(project_id)')
+    .eq('id', id)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Menandai pesan yang terjebak terlalu lama di status QUEUED menjadi FAILED (reconciliation)
+ * akibat dual-write failure atau worker restart mendadak.
+ * @param {number} [thresholdMinutes=15]
+ * @returns {Promise<number>} Jumlah baris yang direkonsiliasi
+ */
+export async function reconcileStuckQueuedLogs(thresholdMinutes = 15) {
+  const safeMinutes = Math.max(1, Number(thresholdMinutes) || 15);
+  const cutoffIso = new Date(Date.now() - safeMinutes * 60_000).toISOString();
+  const { data, error } = await supabase
+    .from('notification_logs')
+    .update({
+      status: 'FAILED',
+      error_message: 'Notification timed out in queue (auto-reconciled)'
+    })
+    .eq('status', 'QUEUED')
+    .lt('created_at', cutoffIso)
+    .select('id');
+
+  if (error) throw error;
+  return (data || []).length;
 }

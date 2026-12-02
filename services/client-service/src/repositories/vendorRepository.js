@@ -1,5 +1,10 @@
-import { supabase } from '@notification-gateway/database';
+import { supabase } from '@notification-gateway/database';
+
 const VENDOR_METADATA = 'id, name, channel, priority, is_active, created_at';
+
+function isMissingColumnError(error) {
+  return error?.code === 'PGRST204' || error?.code === '42703';
+}
 
 export async function findAllOrderedByPriority() {
   const { data, error } = await supabase
@@ -11,22 +16,43 @@ export async function findAllOrderedByPriority() {
 }
 
 export async function insert(vendorData) {
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('vendors')
     .insert(vendorData)
     .select(VENDOR_METADATA)
     .single();
+
+  if (error && isMissingColumnError(error) && 'key_version' in vendorData) {
+    const { key_version, ...fallbackData } = vendorData;
+    ({ data, error } = await supabase
+      .from('vendors')
+      .insert(fallbackData)
+      .select(VENDOR_METADATA)
+      .single());
+  }
+
   if (error) throw error;
   return data;
 }
 
 export async function updateById(vendorId, updateData) {
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('vendors')
     .update(updateData)
     .eq('id', vendorId)
     .select(VENDOR_METADATA)
     .maybeSingle();
+
+  if (error && isMissingColumnError(error) && 'key_version' in updateData) {
+    const { key_version, ...fallbackData } = updateData;
+    ({ data, error } = await supabase
+      .from('vendors')
+      .update(fallbackData)
+      .eq('id', vendorId)
+      .select(VENDOR_METADATA)
+      .maybeSingle());
+  }
+
   if (error) throw error;
   return data;
 }

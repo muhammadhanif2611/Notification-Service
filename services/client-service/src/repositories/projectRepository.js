@@ -5,7 +5,8 @@ export async function findOwnershipById(projectId) {
     .select('id, owner_id').eq('id', projectId).maybeSingle();
   if (error) throw error;
   return data;
-}
+}
+
 export async function findAll() {
   const { data, error } = await supabase
     .from('projects')
@@ -39,9 +40,9 @@ export async function findByIdWithApiKeys(projectId) {
 export async function findSlugAndNameById(projectId) {
   const { data, error } = await supabase
     .from('projects')
-    .select('slug, name')
+    .select('id, slug, name, owner_id, is_active')
     .eq('id', projectId)
-    .single();
+    .maybeSingle();
   if (error) throw error;
   return data;
 }
@@ -62,7 +63,7 @@ export async function updateById(projectId, updateData) {
     .update({ ...updateData, updated_at: new Date().toISOString() })
     .eq('id', projectId)
     .select()
-    .single();
+    .maybeSingle();
   if (error) throw error;
   return data;
 }

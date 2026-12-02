@@ -1,28 +1,35 @@
+import { Queue, Worker, UnrecoverableError } from 'bullmq';
 import {
-  generateWebhookSignature,
   signWebhookPayload,
   generateWebhookMessageId,
+  validateWebhookUrl,
+  decryptCompact,
   createLogger,
   CircuitBreaker,
-  DebouncedBatcher
+  DebouncedBatcher,
+  getBullMQWorkerTuning
 } from '@notification-gateway/shared';
 import * as callbackLogRepository from '../repositories/callbackLogRepository.js';
+import { resolveScopedProjectIds } from './callbackLogService.js';
+import { AppError } from '../middlewares/errorHandler.js';
 
 const logger = createLogger('callback-log-service:webhook');
 
-// Timeout HTTP fetch webhook (5 detik) — mencegah blocking/hanging
 const WEBHOOK_TIMEOUT_MS = 5000;
-const WEBHOOK_MAX_ATTEMPTS = 3;
-const WEBHOOK_BACKOFF_BASE_MS = 3000;
+const WEBHOOK_MAX_ATTEMPTS = 5;
+const WEBHOOK_JOB_OPTIONS = {
+  attempts: WEBHOOK_MAX_ATTEMPTS,
+  backoff: { type: 'exponential', delay: 5000 },
+  removeOnComplete: { count: 200, age: 3600 },
+  removeOnFail: { count: 1000, age: 604800 },
+};
 
 // Registry Circuit Breaker per target hostname untuk mencegah pemanggilan terus-menerus ke endpoint rusak
 const circuitBreakers = new Map();
+let webhookQueueInstance = null;
+let webhookWorkerInstance = null;
+let activeRedisConfig = null;
 
-/**
- * Mendapatkan CircuitBreaker untuk URL webhook tertentu.
- * @param {string} webhookUrl
- * @returns {CircuitBreaker}
- */
 function getCircuitBreaker(webhookUrl) {
   try {
     const { hostname } = new URL(webhookUrl);
@@ -30,7 +37,7 @@ function getCircuitBreaker(webhookUrl) {
       circuitBreakers.set(hostname, new CircuitBreaker({
         name: hostname,
         failureThreshold: 4,
-        cooldownMs: 30000 // 30 detik cooldown jika endpoint terus menerus gagal
+        cooldownMs: 30000
       }));
     }
     return circuitBreakers.get(hostname);
@@ -39,89 +46,19 @@ function getCircuitBreaker(webhookUrl) {
   }
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/**
- * Mengirim satu batch atau single event webhook ke URL klien dengan retry + exponential backoff + circuit breaker.
- * @param {object} params
- * @param {string} params.webhookUrl
- * @param {string} params.webhookSecret
- * @param {Array<object>} params.events - Kumpulan event yang telah di-debounce
- * @returns {Promise<void>}
- */
-async function dispatchWebhookPayload({ webhookUrl, webhookSecret, events }) {
-  if (!events || events.length === 0) return;
-
-  const breaker = getCircuitBreaker(webhookUrl);
-  if (!breaker.canExecute()) {
-    logger.warn({ url: webhookUrl }, 'Webhook delivery skipped: circuit breaker OPEN (endpoint cooldown)');
-    return;
+function getWebhookQueue(redisConfig) {
+  const conn = redisConfig || activeRedisConfig;
+  if (!conn) return null;
+  if (!webhookQueueInstance) {
+    webhookQueueInstance = new Queue('webhook-queue', {
+      connection: conn,
+      defaultJobOptions: WEBHOOK_JOB_OPTIONS,
+    });
   }
+  return webhookQueueInstance;
+}
 
-  // Siapkan payload: jika 1 event, kirim format standar; jika multiple event, kirim array/batch
-  const payload = events.length === 1
-    ? events[0].payload
-    : {
-        type: 'notification.batch_update',
-        created_at: new Date().toISOString(),
-        data: events.map((e) => e.payload.data)
-      };
-
-  const primaryMessageId = events[0].messageId;
-  const webhookId = generateWebhookMessageId();
-  const webhookTimestamp = Math.floor(Date.now() / 1000).toString();
-  const body = JSON.stringify(payload);
-  const signature = signWebhookPayload({ id: webhookId, timestamp: webhookTimestamp, body, secret: webhookSecret });
-  const legacySignature = generateWebhookSignature(payload, webhookSecret);
-
-  let httpStatus = null;
-  let deliveredAt = null;
-  let lastError = null;
-
-  for (let attempt = 1; attempt <= WEBHOOK_MAX_ATTEMPTS; attempt++) {
-    try {
-      const response = await fetch(webhookUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'webhook-id': webhookId,
-          'webhook-timestamp': webhookTimestamp,
-          'webhook-signature': signature,
-          'X-Gateway-Signature': legacySignature
-        },
-        body,
-        signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS)
-      });
-
-      httpStatus = response.status;
-      deliveredAt = new Date().toISOString();
-
-      if (!response.ok) {
-        throw new Error(`Webhook endpoint returned HTTP ${response.status}`);
-      }
-
-      breaker.recordSuccess();
-      logger.info({ url: webhookUrl, eventCount: events.length, attempt, httpStatus }, 'Debounced webhook delivered successfully');
-      lastError = null;
-      break;
-    } catch (err) {
-      lastError = err;
-      breaker.recordFailure();
-      logger.warn({ url: webhookUrl, attempt, err: err.message }, 'Webhook attempt failed');
-
-      if (attempt < WEBHOOK_MAX_ATTEMPTS) {
-        // Exponential backoff dengan jitter
-        const jitter = Math.floor(Math.random() * 500);
-        await sleep(WEBHOOK_BACKOFF_BASE_MS * 2 ** (attempt - 1) + jitter);
-      }
-    }
-  }
-
-  if (lastError) {
-    logger.error({ url: webhookUrl, eventCount: events.length, err: lastError.message }, 'Webhook delivery failed permanently after retries');
-  }
-
-  // Catat webhook log untuk setiap event yang ada di dalam batch
+async function persistWebhookLogs({ webhookUrl, events, webhookId, webhookTimestamp, signature, httpStatus, deliveredAt }) {
   for (const item of events) {
     try {
       const logRecord = await callbackLogRepository.findLogIdByMessageId(item.messageId);
@@ -140,35 +77,99 @@ async function dispatchWebhookPayload({ webhookUrl, webhookSecret, events }) {
   }
 }
 
-// Inisialisasi DebouncedBatcher:
-// Mengelompokkan event webhook per target (key: `${projectId}:::${webhookUrl}:::${webhookSecret}`)
-// Debounce window: 1000ms. Menghindari pemanggilan keluar terus-menerus saat ledakan pesan status terjadi.
+/**
+ * Mengirim satu batch atau single event webhook ke URL klien dengan SSRF protection & Circuit Breaker.
+ * Melempar error saat gagal atau circuit breaker OPEN agar BullMQ melakukan retry persisten.
+ */
+export async function deliverWebhookBatch({ webhookUrl, webhookSecret, events, attempt = 1, maxAttempts = WEBHOOK_MAX_ATTEMPTS }) {
+  if (!events || events.length === 0) return { ok: true, skipped: true };
+
+  const webhookId = generateWebhookMessageId();
+  const webhookTimestamp = Math.floor(Date.now() / 1000).toString();
+  const payload = events.length === 1
+    ? events[0].payload
+    : {
+        type: 'notification.batch_update',
+        created_at: new Date().toISOString(),
+        data: events.map((e) => e.payload.data)
+      };
+  const body = JSON.stringify(payload);
+  const signature = signWebhookPayload({ id: webhookId, timestamp: webhookTimestamp, body, secret: webhookSecret });
+
+  try {
+    await validateWebhookUrl(webhookUrl);
+  } catch (ssrfErr) {
+    logger.error({ url: webhookUrl, err: ssrfErr.message }, 'Webhook delivery blocked by SSRF policy');
+    await persistWebhookLogs({ webhookUrl, events, webhookId, webhookTimestamp, signature, httpStatus: null, deliveredAt: null });
+    throw new UnrecoverableError(`Webhook delivery blocked by SSRF policy: ${ssrfErr.message}`);
+  }
+
+  const breaker = getCircuitBreaker(webhookUrl);
+  if (!breaker.canExecute()) {
+    logger.warn({ url: webhookUrl, attempt }, 'Webhook circuit breaker OPEN — deferring job for retry');
+    if (attempt >= maxAttempts) {
+      await persistWebhookLogs({ webhookUrl, events, webhookId, webhookTimestamp, signature, httpStatus: null, deliveredAt: null });
+    }
+    throw new Error('Webhook circuit breaker OPEN — deferred for retry');
+  }
+
+  let httpStatus = null;
+  let deliveredAt = null;
+  try {
+    const response = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'webhook-id': webhookId,
+        'webhook-timestamp': webhookTimestamp,
+        'webhook-signature': signature
+      },
+      body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS)
+    });
+
+    httpStatus = response.status;
+    deliveredAt = new Date().toISOString();
+
+    if (!response.ok) {
+      throw new Error(`Webhook endpoint returned HTTP ${response.status}`);
+    }
+
+    breaker.recordSuccess();
+    logger.info({ url: webhookUrl, eventCount: events.length, attempt, httpStatus }, 'Webhook delivered successfully');
+    await persistWebhookLogs({ webhookUrl, events, webhookId, webhookTimestamp, signature, httpStatus, deliveredAt });
+    return { ok: true, httpStatus, eventCount: events.length };
+  } catch (err) {
+    breaker.recordFailure();
+    logger.warn({ url: webhookUrl, attempt, maxAttempts, err: err.message }, 'Webhook delivery attempt failed');
+
+    if (attempt >= maxAttempts) {
+      logger.error({ url: webhookUrl, eventCount: events.length, err: err.message }, 'Webhook moved to Dead Letter Queue (failed)');
+      await persistWebhookLogs({ webhookUrl, events, webhookId, webhookTimestamp, signature, httpStatus, deliveredAt: null });
+    }
+    throw err;
+  }
+}
+
 const webhookBatcher = new DebouncedBatcher({
   windowMs: 1000,
   maxBatchSize: 25,
   handler: async (key, items) => {
-    const [, webhookUrl, webhookSecret] = key.split(':::');
-    await dispatchWebhookPayload({ webhookUrl, webhookSecret, events: items });
+    const [, webhookUrl, webhookSecret] = JSON.parse(key);
+    const queue = getWebhookQueue();
+    if (queue) {
+      await queue.add('deliver-webhook', { webhookUrl, webhookSecret, events: items }, WEBHOOK_JOB_OPTIONS);
+      return;
+    }
+    await deliverWebhookBatch({ webhookUrl, webhookSecret, events: items, attempt: 1, maxAttempts: 1 }).catch(() => {});
   }
 });
 
-/**
- * Memasukkan webhook event ke dalam pipeline debouncer.
- * Event tidak langsung menembak HTTP ke luar, melainkan di-debounce selama 1 detik
- * agar panggilan ke server eksternal terkendali dan tidak membombardir endpoint klien.
- *
- * @param {object} params
- * @param {string} params.projectId
- * @param {string} params.messageId
- * @param {string} params.status
- * @param {string|null} params.error
- * @param {string} params.webhookUrl
- * @param {string} params.webhookSecret
- */
 export function queueDebouncedWebhook({ projectId, messageId, status, error, webhookUrl, webhookSecret }) {
   if (!webhookUrl) return;
 
-  const key = `${projectId}:::${webhookUrl}:::${webhookSecret || 'default_secret'}`;
+  const key = JSON.stringify([projectId, webhookUrl, webhookSecret || 'default_secret']);
   const payload = {
     type: 'notification.status_update',
     created_at: new Date().toISOString(),
@@ -182,9 +183,122 @@ export function queueDebouncedWebhook({ projectId, messageId, status, error, web
   webhookBatcher.add(key, { messageId, payload });
 }
 
-/**
- * Flush seluruh antrean webhook yang tertunda (berguna saat graceful shutdown).
- */
+export function startWebhookWorker(redisConfig) {
+  if (webhookWorkerInstance) return webhookWorkerInstance;
+  activeRedisConfig = redisConfig;
+  getWebhookQueue(redisConfig);
+
+  webhookWorkerInstance = new Worker('webhook-queue', async (job) => {
+    const { webhookUrl, webhookSecret, events } = job.data;
+    const attempt = (job.attemptsMade || 0) + 1;
+    const maxAttempts = job.opts?.attempts ?? WEBHOOK_MAX_ATTEMPTS;
+    return deliverWebhookBatch({ webhookUrl, webhookSecret, events, attempt, maxAttempts });
+  }, {
+    connection: redisConfig,
+    concurrency: 5,
+    ...getBullMQWorkerTuning(redisConfig),
+    maxStalledCount: 2,
+  });
+
+  webhookWorkerInstance.on('failed', (job, err) => {
+    const exhausted = err?.name === 'UnrecoverableError' || (job?.attemptsMade ?? 0) >= (job?.opts?.attempts ?? WEBHOOK_MAX_ATTEMPTS);
+    logger[exhausted ? 'error' : 'warn'](
+      { jobId: job?.id, url: job?.data?.webhookUrl, err: err.message },
+      exhausted ? 'Webhook job exhausted retries (DLQ)' : 'Webhook job retry scheduled'
+    );
+  });
+
+  webhookWorkerInstance.on('error', (err) => {
+    logger.error({ err: err.message }, 'Webhook worker internal error');
+  });
+
+  return webhookWorkerInstance;
+}
+
+export async function stopWebhookWorker() {
+  if (webhookWorkerInstance) {
+    await webhookWorkerInstance.close();
+    webhookWorkerInstance = null;
+  }
+  if (webhookQueueInstance) {
+    await webhookQueueInstance.close();
+    webhookQueueInstance = null;
+  }
+}
+
 export async function flushPendingWebhooks() {
   await webhookBatcher.flushAll();
+}
+
+export async function getWebhookDeliveryLogs({ projectId = null, status = null, limit = 30, page = 1, userId = null, userRole = 'user' } = {}) {
+  const scope = await resolveScopedProjectIds({ projectId, userId, userRole });
+  return callbackLogRepository.findWebhookLogs({
+    projectId: scope.projectId,
+    projectIds: scope.projectIds,
+    status,
+    limit,
+    page,
+  });
+}
+
+export async function replayWebhookDelivery({ webhookLogId, userId = null, userRole = 'user' } = {}) {
+  if (!webhookLogId) {
+    throw new AppError('Webhook log ID is required.', 400, 'VALIDATION_ERROR');
+  }
+  const logRow = await callbackLogRepository.findWebhookLogById(webhookLogId);
+  if (!logRow) {
+    throw new AppError('Webhook log entry not found.', 404, 'WEBHOOK_LOG_NOT_FOUND');
+  }
+
+  const projectId = logRow.notification_logs?.project_id;
+  if (!projectId) {
+    throw new AppError('Associated project not found for webhook log.', 404, 'PROJECT_NOT_FOUND');
+  }
+
+  await resolveScopedProjectIds({ projectId, userId, userRole });
+
+  const projectRecord = await callbackLogRepository.findProjectWebhook(projectId);
+  const targetUrl = projectRecord?.webhook_url || logRow.webhook_url;
+  if (!targetUrl) {
+    throw new AppError('Project has no configured webhook URL.', 400, 'WEBHOOK_NOT_CONFIGURED');
+  }
+
+  try {
+    await validateWebhookUrl(targetUrl);
+  } catch (ssrfErr) {
+    throw new AppError(`Webhook URL blocked: ${ssrfErr.message}`, 400, 'INVALID_WEBHOOK_URL');
+  }
+
+  const decryptedSecret = projectRecord?.webhook_secret
+    ? decryptCompact(projectRecord.webhook_secret)
+    : 'default_secret';
+
+  const events = [{
+    messageId: logRow.message_id,
+    payload: logRow.payload_sent
+  }];
+
+  const queue = getWebhookQueue();
+  if (queue) {
+    await queue.add('deliver-webhook', {
+      webhookUrl: targetUrl,
+      webhookSecret: decryptedSecret,
+      events
+    }, WEBHOOK_JOB_OPTIONS);
+  } else {
+    await deliverWebhookBatch({
+      webhookUrl: targetUrl,
+      webhookSecret: decryptedSecret,
+      events,
+      attempt: 1,
+      maxAttempts: 1
+    });
+  }
+
+  return {
+    replayed: true,
+    webhookLogId,
+    messageId: logRow.message_id,
+    webhookUrl: targetUrl
+  };
 }

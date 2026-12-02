@@ -10,6 +10,19 @@ import {
   Filter, Trash2, Lock, Pencil, RefreshCw,
 } from "lucide-react";
 
+const ALL_SCOPES = [
+  { id: "whatsapp:send", label: "WhatsApp Send" },
+  { id: "email:send", label: "Email Send" },
+  { id: "broadcast", label: "Broadcast" },
+];
+const EXPIRY_OPTIONS = [
+  { value: "", label: "Tanpa batas waktu" },
+  { value: "30", label: "30 hari" },
+  { value: "90", label: "90 hari (Rekomendasi)" },
+  { value: "180", label: "180 hari" },
+  { value: "365", label: "365 hari" },
+];
+
 // Halaman manajemen API Key Client untuk membuat, merotasi (regenerate), menonaktifkan, dan menghapus kunci akses.
 export default function ApiKeysPage() {
   const { activeProject } = useProjectContext();
@@ -22,10 +35,15 @@ export default function ApiKeysPage() {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [labelInput, setLabelInput] = useState("");
   const [modeInput, setModeInput] = useState("production");
+  const [allowedIpsInput, setAllowedIpsInput] = useState("");
+  const [scopesInput, setScopesInput] = useState(["whatsapp:send", "email:send", "broadcast"]);
+  const [expiryDaysInput, setExpiryDaysInput] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [editingKey, setEditingKey] = useState(null);
   const [editName, setEditName] = useState("");
+  const [editAllowedIps, setEditAllowedIps] = useState("");
+  const [editScopes, setEditScopes] = useState(["whatsapp:send", "email:send", "broadcast"]);
   const [keyToRegenerate, setKeyToRegenerate] = useState(null);
   const [keyToDelete, setKeyToDelete] = useState(null);
 
@@ -33,15 +51,36 @@ export default function ApiKeysPage() {
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [keyToDeactivate, setKeyToDeactivate] = useState(null);
 
+  const parseIps = (raw) =>
+    String(raw || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const toggleScope = (setter, current, id) => {
+    if (current.includes(id)) {
+      if (current.length <= 1) return; // Keep at least 1 scope
+      setter(current.filter((s) => s !== id));
+    } else {
+      setter([...current, id]);
+    }
+  };
+
   const handleCreateSubmit = async (e) => {
     e.preventDefault();
     if (!labelInput.trim() || !projectId) return;
     setIsSubmitting(true);
     try {
-      const result = await createKey(projectId, labelInput.trim(), modeInput);
+      const expiresAt = expiryDaysInput
+        ? new Date(Date.now() + Number(expiryDaysInput) * 86400 * 1000).toISOString()
+        : null;
+      const result = await createKey(projectId, labelInput.trim(), modeInput, parseIps(allowedIpsInput), scopesInput, expiresAt);
       setIsCreateModalOpen(false);
       setLabelInput("");
       setModeInput("production");
+      setAllowedIpsInput("");
+      setScopesInput(["whatsapp:send", "email:send", "broadcast"]);
+      setExpiryDaysInput("");
       if (result && result.rawApiKey) setCreatedSecretKey(result.rawApiKey);
     } catch (err) {
       console.error("Gagal membuat API Key:", err);
@@ -84,13 +123,15 @@ export default function ApiKeysPage() {
   const openEdit = (key) => {
     setEditingKey(key);
     setEditName(key.name);
+    setEditAllowedIps(Array.isArray(key.allowed_ips) ? key.allowed_ips.join(", ") : "");
+    setEditScopes(Array.isArray(key.scopes) && key.scopes.length > 0 ? key.scopes : ["whatsapp:send", "email:send", "broadcast"]);
   };
 
   const handleConfirmEdit = async (e) => {
     e.preventDefault();
     if (!editName.trim()) return;
     try {
-      await updateKey(editingKey.id, editName.trim());
+      await updateKey(editingKey.id, { name: editName.trim(), allowedIps: parseIps(editAllowedIps), scopes: editScopes });
       setEditingKey(null);
     } catch (err) {
       console.error("Gagal mengedit API Key:", err);
@@ -240,9 +281,33 @@ export default function ApiKeysPage() {
                 filteredKeys.map((item) => (
                   <tr key={item.id} className="hover:bg-[var(--neutral-bg)] transition-colors">
                     <td className="px-6 py-4 font-medium text-[var(--text-primary)]">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className={`w-2 h-2 rounded-full ${item.is_active ? "bg-emerald-500" : "bg-[var(--text-muted)]"}`} />
                         <span>{item.name}</span>
+                        {Array.isArray(item.allowed_ips) && item.allowed_ips.length > 0 && (
+                          <span
+                            title={`IP Whitelist: ${item.allowed_ips.join(", ")}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-mono rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20"
+                          >
+                            IP: {item.allowed_ips.length}
+                          </span>
+                        )}
+                        {Array.isArray(item.scopes) && item.scopes.length < 3 && (
+                          <span
+                            title={`Scopes: ${item.scopes.join(", ")}`}
+                            className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20"
+                          >
+                            {item.scopes.length} scope
+                          </span>
+                        )}
+                        {item.expires_at && (
+                          <span
+                            title={`Berlaku hingga ${new Date(item.expires_at).toLocaleDateString("id-ID")}`}
+                            className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20"
+                          >
+                            Exp: {new Date(item.expires_at).toLocaleDateString("id-ID", { day: "numeric", month: "short" })}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-6 py-4 font-mono text-xs text-[var(--text-secondary)]">
@@ -375,6 +440,46 @@ export default function ApiKeysPage() {
             </div>
           </div>
 
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">IP Whitelist (Opsional, pisahkan koma)</label>
+            <input
+              type="text"
+              placeholder="Misal: 203.0.113.10, 10.0.0.0/24 (kosong = semua IP)"
+              value={allowedIpsInput}
+              onChange={(e) => setAllowedIpsInput(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-mono bg-[var(--neutral-bg)] border border-[var(--neutral-border)] rounded-lg text-[var(--text-primary)] focus:outline-none focus:border-[var(--primary)] focus:ring-1 focus:ring-[var(--primary)]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">Izin Akses (Scopes)</label>
+            <div className="flex flex-wrap gap-2">
+              {ALL_SCOPES.map((sc) => (
+                <label key={sc.id} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--neutral-border)] bg-[var(--neutral-bg)] text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={scopesInput.includes(sc.id)}
+                    onChange={() => toggleScope(setScopesInput, scopesInput, sc.id)}
+                  />
+                  <span>{sc.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">Masa Berlaku API Key</label>
+            <select
+              value={expiryDaysInput}
+              onChange={(e) => setExpiryDaysInput(e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-[var(--neutral-bg)] border border-[var(--neutral-border)] rounded-lg text-[var(--text-primary)]"
+            >
+              {EXPIRY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          </div>
+
           <div className="sticky bottom-0 z-10 -mx-4 sm:-mx-6 -mb-4 px-4 sm:px-6 py-3 bg-[var(--neutral-surface)] border-t border-[var(--neutral-border)] flex items-center justify-end gap-3">
             <button
               type="button"
@@ -453,6 +558,31 @@ export default function ApiKeysPage() {
               onChange={(e) => setEditName(e.target.value)}
               className="w-full px-3 py-2 text-sm bg-[var(--neutral-bg)] border border-[var(--neutral-border)] rounded-lg text-[var(--text-primary)] focus:outline-none focus:border-[var(--primary)] focus:ring-1 focus:ring-[var(--primary)]"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">IP Whitelist (Opsional, pisahkan koma)</label>
+            <input
+              type="text"
+              placeholder="Misal: 203.0.113.10, 10.0.0.0/24"
+              value={editAllowedIps}
+              onChange={(e) => setEditAllowedIps(e.target.value)}
+              className="w-full px-3 py-2 text-xs font-mono bg-[var(--neutral-bg)] border border-[var(--neutral-border)] rounded-lg text-[var(--text-primary)] focus:outline-none focus:border-[var(--primary)] focus:ring-1 focus:ring-[var(--primary)]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">Izin Akses (Scopes)</label>
+            <div className="flex flex-wrap gap-2">
+              {ALL_SCOPES.map((sc) => (
+                <label key={sc.id} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--neutral-border)] bg-[var(--neutral-bg)] text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editScopes.includes(sc.id)}
+                    onChange={() => toggleScope(setEditScopes, editScopes, sc.id)}
+                  />
+                  <span>{sc.label}</span>
+                </label>
+              ))}
+            </div>
           </div>
           <div className="flex items-center justify-end gap-3 pt-2">
             <button
